@@ -17,8 +17,8 @@ function canonicalBase64(value,size){
  if(bytes.toString('base64')!==value||size!==undefined&&bytes.length!==size)throw failure('INVALID_BUNDLE');
  return bytes;
 }
-async function readBundledFile(signal){
- const file=await open(path.join(__dirname,'prepared-bundle.json'),constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+async function readBundledFile(signal,name='prepared-bundle.json'){
+ const file=await open(path.join(__dirname,name),constants.O_RDONLY|(constants.O_NOFOLLOW||0));
  try{
   const stat=await file.stat();if(!stat.isFile()||stat.size<1||stat.size>ENCODED_BYTES)throw failure('INVALID_BUNDLE');
   const chunks=[];let size=0;
@@ -65,8 +65,25 @@ async function boundedJSON(response,maximum,signal){
  if(!object(value))throw failure('INVALID_RESPONSE');return value;
 }
 
-function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=TIMEOUT_MS,readBundle=readBundledFile}={}){
+function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=TIMEOUT_MS,readBundle=readBundledFile,readSupplement=readBundle===readBundledFile?signal=>readBundledFile(signal,'prepared-supplement.json'):null}={}){
  let active=0,bundleCheck;
+ // A supplement is append-only. Verify both encrypted inputs and the exact
+ // resulting private Git blob before advertising readiness or serving it.
+ async function assemble(raw,signal){
+  const base=decryptBundle(raw,env.PREPARATION_BUNDLE_KEY);
+  if(!readSupplement)return base;
+  if(base.body.sourceSha!=='cab00ac3156221128fc5df737595239189db81ac')throw failure('INVALID_BUNDLE');
+  const bytes=await readSupplement(signal);signal.throwIfAborted();
+  const delta=decryptBundle(bytes,env.PREPARATION_BUNDLE_KEY_V2).body.manifest;
+  if(delta.operations.length!==2)throw failure('INVALID_BUNDLE');
+  const manifest={app:delta.app,version:delta.version,owner:delta.owner,revision:delta.revision,createdAt:delta.createdAt,
+   operations:base.body.manifest.operations.concat(delta.operations)};
+  validateManifest(manifest);
+  const merged=Buffer.from(JSON.stringify(manifest)+'\n');
+  const sourceSha=createHash('sha1').update('blob '+merged.length+'\0').update(merged).digest('hex');
+  if(sourceSha!=='b4a4350d6b5d94e14926eaf7dc25d25ecbfc16b1')throw failure('INVALID_BUNDLE');
+  return {status:200,body:{status:'ready',manifest,sourceSha,sourcePath:PATH}};
+ }
  function bundleReady(){
   // Deployment health exposes only integrity readiness. Cache the boolean, not
   // decrypted content, and perform no GitHub request or caller authentication.
@@ -76,7 +93,7 @@ function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=T
     canonicalBase64(env.PREPARATION_BUNDLE_KEY,32).fill(0);
     const verify=async()=>{
      const raw=await readBundle(controller.signal);controller.signal.throwIfAborted();
-     decryptBundle(raw,env.PREPARATION_BUNDLE_KEY);return true;
+     await assemble(raw,controller.signal);return true;
     };
     return await Promise.race([verify(),new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},Math.min(timeoutMs,3000));})]);
    }catch{return false;}finally{clearTimeout(timer);controller.abort();}
@@ -111,7 +128,7 @@ function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=T
      // The deployment contains ciphertext only. Its scoped encryption key has
      // no GitHub permissions, and only a verified owner can receive plaintext.
      const raw=await readBundle(controller.signal);controller.signal.throwIfAborted();
-     return decryptBundle(raw,env.PREPARATION_BUNDLE_KEY);
+     return await assemble(raw,controller.signal);
     }
     const prefix='/repos/'+OWNER+'/'+REPO,repository=await request(prefix,sourceToken,META_BYTES);
     if(repository.private!==true)throw failure('REPOSITORY_NOT_PRIVATE');

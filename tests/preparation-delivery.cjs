@@ -239,3 +239,12 @@ test('dedicated preparation credential reads only the fixed private source witho
  const f=await fixture(t,{env:{GITHUB_TOKEN:'unrelated-sync-credential',PREPARATION_GITHUB_TOKEN:SERVER,DATA_OWNER:'another-sync-owner'}});
  const result=await(await f.request()).json();assert.equal(result.status,'ready');assert(f.calls.filter(c=>c.url!=='https://api.github.com/user').every(c=>c.options.headers.Authorization==='Bearer '+SERVER));
 });
+
+test('a supplement never attaches to a different base or bypasses owner verification',async()=>{
+ const raw=bundleBytes(encryptedBundle());let reads=0,login='other';
+ const relay=createPreparationDelivery({env:bundledEnv,readBundle:async()=>{reads++;return raw;},
+  readSupplement:async()=>{throw Error('must reject mismatched base');},fetch:async()=>json({login})});
+ assert.equal((await relay.read(CALLER)).status,403);assert.equal(reads,0);
+ login=OWNER;assert.equal(await relay.bundleReady(),false);
+ assert.notEqual((await relay.read(CALLER)).status,200);
+});
