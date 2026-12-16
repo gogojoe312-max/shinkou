@@ -82,10 +82,10 @@ function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=T
   const merged=Buffer.from(JSON.stringify(manifest)+'\n');
   const sourceSha=createHash('sha1').update('blob '+merged.length+'\0').update(merged).digest('hex');
   if(sourceSha!=='b4a4350d6b5d94e14926eaf7dc25d25ecbfc16b1')throw failure('INVALID_BUNDLE');
-  const cue=env.PREPARATION_REC_CUE;
-  const scoreCue=cue&&createHash('sha256').update(cue).digest('hex')==='b0b84758c42117a1221eba34aedee3ea15dbe4127e7983dad5bbc61aab4a83eb'?JSON.parse(cue):null;
-  const attached=scoreCue&&delta.operations.some(op=>op.packet?.songs?.some(s=>s.id===scoreCue.songId));
-  return {status:200,body:{status:'ready',manifest,sourceSha,sourcePath:PATH,...(attached?{scoreCue}:{})}};
+  const rawMarks=env.PREPARATION_REC_MARKS;
+  const recMarks=rawMarks&&createHash('sha256').update(rawMarks).digest('hex')==='ac2cb9c6fe9f35e6211e39d35e6aeafa7f780149d326eb740d5f2c3afb3eaa56'?JSON.parse(rawMarks):null;
+  const attached=recMarks?.every(item=>manifest.operations.some(op=>op.packet?.songs?.some(s=>s.id===item.id&&s.lines?.length===item.rows.length)));
+  return {status:200,body:{status:'ready',manifest,sourceSha,sourcePath:PATH,...(attached?{recMarks}:{})}};
  }
  function bundleReady(){
   // Deployment health exposes only integrity readiness. Cache the boolean, not
@@ -97,7 +97,7 @@ function createPreparationDelivery({env=process.env,fetch:http=fetch,timeoutMs=T
     const verify=async()=>{
      const raw=await readBundle(controller.signal);controller.signal.throwIfAborted();
      const checked=await assemble(raw,controller.signal);
-     return !env.RENDER_GIT_COMMIT||!checked.body.sourceSha.startsWith('b4a4350d')||!!checked.body.scoreCue;
+     return !env.RENDER_GIT_COMMIT||!checked.body.sourceSha.startsWith('b4a4350d')||!!checked.body.recMarks;
     };
     return await Promise.race([verify(),new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(false);},Math.min(timeoutMs,3000));})]);
    }catch{return false;}finally{clearTimeout(timer);controller.abort();}
